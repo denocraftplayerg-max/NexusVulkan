@@ -1,0 +1,60 @@
+Achamos a **causa exata** do problema! 🎯
+Veja o resultado da linha 25:
+```java
+abstract class ItemStackRenderStateLayerRenderStateM implements FabricLayerRenderState, AccessLayerRenderState {
+
+```
+### O motivo do erro (ClassNotFoundException):
+ 1. **Nome Diferente:** O ficheiro chama-se ItemRenderStateLayerRenderStateM.java (sem o Stack), mas a classe dentro dele foi declarada como ItemStackRenderStateLayerRenderStateM (com Stack)! No Java, o nome do arquivo .java e o nome da classe têm que ser **idênticos**.
+ 2. **Visibilidade package-private:** A classe está declarada apenas como abstract class em vez de public abstract class. Para o Mixin e a compilação funcionarem sem surpresas, ela deve ser public.
+Por causa dessa divergência de nome, o compilador Java gerava um ficheiro chamado ItemStackRenderStateLayerRenderStateM.class (ou descartava), enquanto o vulkanmod.mixins.json procurava por ItemRenderStateLayerRenderStateM, lançando o ClassNotFoundException!
+### 🛠️ Como Corrigir (Escolha uma das opções)
+#### **Opção A: Corrigir a classe no código Java (Recomendado)**
+Altere a linha 25 do arquivo Java para que o nome da classe seja exatamente igual ao nome do arquivo (ItemRenderStateLayerRenderStateM) e adicione public:
+ 1. Abra o arquivo no editor de sua preferência (nano, vim, etc.):
+   ```bash
+   nano ~/VulkanMod/src/main/java/net/vulkanmod/mixin/render/frapi/ItemRenderStateLayerRenderStateM.java
+   
+   ```
+ 2. Mude a linha 25 de:
+   ```java
+   abstract class ItemStackRenderStateLayerRenderStateM implements FabricLayerRenderState, AccessLayerRenderState {
+   
+   ```
+   para:
+   ```java
+   public abstract class ItemRenderStateLayerRenderStateM implements FabricLayerRenderState, AccessLayerRenderState {
+   
+   ```
+ 3. Salve e saia.
+#### **Opção B: Alterar o JSON para o nome atual**
+Se você preferir manter a classe com o nome ItemStackRenderStateLayerRenderStateM:
+ 1. Abra src/main/resources/vulkanmod.mixins.json.
+ 2. Mude a linha de render.frapi.ItemRenderStateLayerRenderStateM para render.frapi.ItemStackRenderStateLayerRenderStateM.
+ 3. Certifique-se também de adicionar public antes de abstract class na linha 25 do arquivo Java.
+### 🚀 Recompilar e Enviar para o Jogo
+Após fazer a correção (usando a Opção A):
+```bash
+cd ~/VulkanMod
+./gradlew clean build
+
+```
+Agora, ao verificar o JAR:
+```bash
+jar tf build/libs/*.jar | grep "ItemRenderStateLayerRenderStateM"
+
+```
+A linha net/vulkanmod/mixin/render/frapi/ItemRenderStateLayerRenderStateM.class finalmente aparecerá!
+Em seguida, basta atualizar a pasta de mods do launcher:
+```bash
+cp build/libs/*.jar ~/mods_121/VulkanMod-ASTC-v5.jar
+
+```
+💡 **Dicas Úteis:**
+ * **Regra de Ouro no Java/Mixin:** Sempre garanta que o nome do arquivo .java, a declaração public class Nome e a string apontada no .json tenham 100% de correspondência caractere por caractere (incluindo maiúsculas e minúsculas).
+ * **Pipeline de Build e Teste Rápido:** Você pode rodar tudo encadeado para testar no Zalith Launcher logo em seguida:
+   ```bash
+   cd ~/VulkanMod && ./gradlew build && cp build/libs/*.jar ~/mods_121/VulkanMod-ASTC-v5.jar
+   
+   ```
+

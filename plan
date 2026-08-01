@@ -1,0 +1,463 @@
+Skip to main content
+Entendendo o Perfil Vulkan.
+48.564 tokens
+
+Model 10:33
+ThinkingThoughts
+Expand to view model thoughts
+
+chevron_right
+Model 10:36
+ThinkingThoughts
+Expand to view model thoughts
+
+chevron_right
+Com base no arquivo JSON que você forneceu, a resposta é não. Você não tem suporte ao Dynamic Rendering nesse dispositivo.
+Aqui estão os motivos técnicos encontrados no seu relatório:
+Versão do Vulkan: O seu dispositivo (Samsung Tab A7 Lite) está rodando a versão 1.1.131 do Vulkan. O Dynamic Rendering tornou-se um recurso nativo (core) apenas na versão 1.3.
+Falta da Extensão: Em versões anteriores à 1.3 (como a sua 1.1), o suporte poderia existir através de uma extensão chamada VK_KHR_dynamic_rendering. Verifiquei a lista de extensões (extensions) no seu arquivo e ela não consta na lista.
+GPU PowerVR: A sua GPU é uma PowerVR Rogue. Esse hardware é focado em eficiência e, geralmente, utiliza o método tradicional de Render Passes e Framebuffers, que é o oposto do Dynamic Rendering.
+O que isso significa na prática?
+Para usuários: Você não notará diferença visual. No entanto, alguns jogos extremamente modernos ou emuladores de PC/Consoles que exigem Vulkan 1.3 ou Dynamic Rendering especificamente podem não abrir ou apresentar erros de "recurso não suportado".
+Para desenvolvedores: Eles precisarão programar usando o método antigo de "Render Pass" para que o software funcione no seu tablet, o que é um pouco mais trabalhoso, mas é o padrão para dispositivos Android dessa categoria.
+Resumo: O seu hardware e driver atuais (Android 14) não oferecem suporte a essa funcionalidade específica.
+User 10:39
+Como fazer render pass e frame buffer....  mas otimizado que a propria vk dinamic rendering
+Model 10:39
+ThinkingThoughts
+Expand to view model thoughts
+
+chevron_right
+É irônico, mas para GPUs mobile (como a sua PowerVR Rogue), o sistema "antigo" de Render Passes e Framebuffers pode ser, na verdade, mais eficiente que o Dynamic Rendering se for bem utilizado.
+Isso acontece porque a sua GPU é do tipo TBDR (Tile-Based Deferred Renderer). Ela processa a imagem em pequenos "quadradinhos" (tiles) dentro de uma memória ultra-rápida interna da GPU antes de enviar para a memória RAM do sistema.
+Para otimizar ao máximo e superar o Dynamic Rendering, você deve focar em minimizar o tráfego de memória entre a GPU e a RAM. Aqui está como fazer:
+1. Domine os loadOp e storeOp (O segredo da performance)
+Esta é a maior vantagem do Render Pass manual. Você diz à GPU o que fazer com a memória no início e no fim de cada tarefa.
+No início (loadOp):
+Use VK_ATTACHMENT_LOAD_OP_CLEAR se for limpar a tela.
+NUNCA use VK_ATTACHMENT_LOAD_OP_LOAD a menos que você precise desenhar sobre o que já estava lá no frame anterior. O "LOAD" força a GPU a ler dados da RAM lenta, o que mata a performance.
+Se você vai sobrescrever tudo, use VK_ATTACHMENT_LOAD_OP_DONT_CARE.
+No fim (storeOp):
+Para o anexo de cor final: VK_ATTACHMENT_STORE_OP_STORE.
+Para o Depth/Stencil Buffer: Use quase sempre VK_ATTACHMENT_STORE_OP_DONT_CARE. Você não precisa salvar o mapa de profundidade na RAM depois que o desenho acabou. Isso economiza muita largura de banda.
+2. Use "Transient Attachments" (Imagens que "não existem")
+Para o seu Depth Buffer ou buffers intermediários de MSAA, você pode criar imagens que nunca ocupam espaço na RAM do sistema. Elas existem apenas dentro da memória de "Tile" (on-chip) da GPU.
+Crie a VkImage com o bit: VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT.
+Na alocação da memória (VkMemoryPropertyFlags), use: VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT.
+Resultado: O consumo de VRAM cai e a velocidade aumenta drasticamente porque o dado nunca sai da GPU.
+3. Subpasses e Input Attachments (Otimização para PowerVR)
+Se você faz efeitos como Deferred Rendering ou composição de luzes, use Subpasses dentro do mesmo Render Pass em vez de múltiplos Render Passes.
+Quando você usa um Subpass, a GPU mantém os dados no "Tile Memory".
+O Dynamic Rendering muitas vezes força a quebra desses passos, obrigando a GPU a escrever o resultado na RAM para ler de novo logo em seguida.
+No Render Pass manual, use VkAttachmentReference como input_attachment no segundo subpass.
+4. Evite vkCmdClearColorImage
+Não use comandos de limpeza manuais no meio do código.
+Defina a cor de limpeza na estrutura VkRenderPassBeginInfo.
+As GPUs PowerVR possuem hardware dedicado para limpar o tile instantaneamente durante o início do Render Pass. Usar um comando manual ignora essa otimização.
+5. Render Pass Compatíveis
+Tente reutilizar o mesmo objeto VkRenderPass para diferentes pipelines. Criar muitos objetos de Render Pass diferentes gera overhead de troca de estado. Se o formato da imagem e os loadOp/storeOp forem iguais, o Render Pass é compatível.
+Exemplo de Configuração Otimizada (Pseudo-código)
+code
+C++
+VkAttachmentDescription colorAttachment{};
+colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;  // Limpa rápido
+colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE; // Salva o final
+
+VkAttachmentDescription depthAttachment{};
+depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; // NÃO envia para a RAM (Otimização!)
+
+// Definição do Subpass
+VkSubpassDescription subpass{};
+subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+subpass.pColorAttachments = &colorReference;
+subpass.pDepthStencilAttachment = &depthReference;
+
+// Criar o Render Pass...
+Por que isso é melhor que o Dynamic Rendering?
+O Dynamic Rendering (Vulkan 1.3) simplifica o código porque remove o objeto RenderPass, mas por trás das cortinas, ele ainda faz essas operações.
+Em dispositivos Android mais antigos ou de entrada (como o seu Tab A7 Lite), o driver do Vulkan 1.1 para o PowerVR é muito mais testado e otimizado para o fluxo de Render Pass manual. Ao ser explícito com DONT_CARE e LAZILY_ALLOCATED, você garante que a GPU PowerVR use seu modo de "baixo consumo de energia", evitando gargalos de memória que o Dynamic Rendering poderia causar por ser "automático demais".
+16.4s
+Model 10:46
+ThinkingThoughts
+Expand to view model thoughts
+
+chevron_right
+Model 10:50
+ThinkingThoughts
+Expand to view model thoughts
+
+chevron_right
+info
+Google AI models may make mistakes, so double-check outputs.
+Use Arrow Up and Arrow Down to select a turn, Enter to jump to it, and Escape to return to the chat.
+Start typing a prompt
+Response ready.
+Skip to main content
+Entendendo o Perfil Vulkan.
+48.564 tokens
+
+User 10:33
+docs
+vp_gpuinfo_samsung_sm_t225n_1_386_1368_android_14_0.json
+41.775 tokens
+Oque é isso?
+Model 10:33
+ThinkingThoughts
+Expand to view model thoughts
+
+chevron_right
+Este arquivo é um Perfil de Vulkan (Vulkan Profile) em formato JSON.
+De forma simplificada, ele é um "relatório técnico completo" que descreve exatamente o que a placa de vídeo (GPU) de um dispositivo específico consegue fazer.
+Aqui estão os detalhes principais do que esse arquivo representa:
+1. O Dispositivo
+O arquivo refere-se a um Samsung Galaxy Tab A7 Lite (modelo SM-T225N) rodando o sistema Android 14.
+2. O que é Vulkan?
+Vulkan é uma interface (API) de programação gráfica moderna, usada por desenvolvedores de jogos e aplicativos 3D para se comunicarem com o hardware do celular. É o sucessor do OpenGL.
+3. O que o arquivo contém?
+Ele lista todas as capacidades técnicas do hardware gráfico (neste caso, uma GPU PowerVR Rogue):
+Capabilities (Capacidades): Quais recursos gráficos estão disponíveis (ex: se suporta certos tipos de sombras, texturas ou cálculos matemáticos complexos).
+Limits (Limites): O tamanho máximo de uma imagem que ele consegue processar, a quantidade de memória que pode alocar para gráficos, o número máximo de "objetos" que podem ser desenhados de uma vez, etc.
+Extensions (Extensões): Funções extras que o fabricante (Samsung/Imagination Technologies) adicionou para melhorar o desempenho ou compatibilidade.
+Formats (Formatos): Quais tipos de arquivos de imagem e cores a GPU consegue "ler" nativamente.
+4. Para que serve isso?
+Esse tipo de arquivo é usado principalmente por desenvolvedores de jogos:
+Antes de lançar um jogo pesado, o desenvolvedor consulta esses dados para saber se o Galaxy Tab A7 Lite aguenta rodar os efeitos visuais do jogo.
+O arquivo foi extraído do site vulkan.gpuinfo.org, que é um banco de dados mundial onde entusiastas e desenvolvedores compartilham as especificações de hardware de diversos dispositivos para ajudar na otimização de softwares.
+Resumo: É o "DNA gráfico" do seu tablet Samsung, detalhando para programadores o que o hardware dele suporta ou não em termos de processamento visual.
+14.9s
+Model 10:36
+ThinkingThoughts
+Expand to view model thoughts
+
+chevron_right
+Model 10:39
+ThinkingThoughts
+Expand to view model thoughts
+
+chevron_right
+É irônico, mas para GPUs mobile (como a sua PowerVR Rogue), o sistema "antigo" de Render Passes e Framebuffers pode ser, na verdade, mais eficiente que o Dynamic Rendering se for bem utilizado.
+Isso acontece porque a sua GPU é do tipo TBDR (Tile-Based Deferred Renderer). Ela processa a imagem em pequenos "quadradinhos" (tiles) dentro de uma memória ultra-rápida interna da GPU antes de enviar para a memória RAM do sistema.
+Para otimizar ao máximo e superar o Dynamic Rendering, você deve focar em minimizar o tráfego de memória entre a GPU e a RAM. Aqui está como fazer:
+1. Domine os loadOp e storeOp (O segredo da performance)
+Esta é a maior vantagem do Render Pass manual. Você diz à GPU o que fazer com a memória no início e no fim de cada tarefa.
+No início (loadOp):
+Use VK_ATTACHMENT_LOAD_OP_CLEAR se for limpar a tela.
+NUNCA use VK_ATTACHMENT_LOAD_OP_LOAD a menos que você precise desenhar sobre o que já estava lá no frame anterior. O "LOAD" força a GPU a ler dados da RAM lenta, o que mata a performance.
+Se você vai sobrescrever tudo, use VK_ATTACHMENT_LOAD_OP_DONT_CARE.
+No fim (storeOp):
+Para o anexo de cor final: VK_ATTACHMENT_STORE_OP_STORE.
+Para o Depth/Stencil Buffer: Use quase sempre VK_ATTACHMENT_STORE_OP_DONT_CARE. Você não precisa salvar o mapa de profundidade na RAM depois que o desenho acabou. Isso economiza muita largura de banda.
+2. Use "Transient Attachments" (Imagens que "não existem")
+Para o seu Depth Buffer ou buffers intermediários de MSAA, você pode criar imagens que nunca ocupam espaço na RAM do sistema. Elas existem apenas dentro da memória de "Tile" (on-chip) da GPU.
+Crie a VkImage com o bit: VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT.
+Na alocação da memória (VkMemoryPropertyFlags), use: VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT.
+Resultado: O consumo de VRAM cai e a velocidade aumenta drasticamente porque o dado nunca sai da GPU.
+3. Subpasses e Input Attachments (Otimização para PowerVR)
+Se você faz efeitos como Deferred Rendering ou composição de luzes, use Subpasses dentro do mesmo Render Pass em vez de múltiplos Render Passes.
+Quando você usa um Subpass, a GPU mantém os dados no "Tile Memory".
+O Dynamic Rendering muitas vezes força a quebra desses passos, obrigando a GPU a escrever o resultado na RAM para ler de novo logo em seguida.
+No Render Pass manual, use VkAttachmentReference como input_attachment no segundo subpass.
+4. Evite vkCmdClearColorImage
+Não use comandos de limpeza manuais no meio do código.
+Defina a cor de limpeza na estrutura VkRenderPassBeginInfo.
+As GPUs PowerVR possuem hardware dedicado para limpar o tile instantaneamente durante o início do Render Pass. Usar um comando manual ignora essa otimização.
+5. Render Pass Compatíveis
+Tente reutilizar o mesmo objeto VkRenderPass para diferentes pipelines. Criar muitos objetos de Render Pass diferentes gera overhead de troca de estado. Se o formato da imagem e os loadOp/storeOp forem iguais, o Render Pass é compatível.
+Exemplo de Configuração Otimizada (Pseudo-código)
+code
+C++
+VkAttachmentDescription colorAttachment{};
+colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;  // Limpa rápido
+colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE; // Salva o final
+
+VkAttachmentDescription depthAttachment{};
+depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; // NÃO envia para a RAM (Otimização!)
+
+// Definição do Subpass
+VkSubpassDescription subpass{};
+subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+subpass.pColorAttachments = &colorReference;
+subpass.pDepthStencilAttachment = &depthReference;
+
+// Criar o Render Pass...
+Por que isso é melhor que o Dynamic Rendering?
+O Dynamic Rendering (Vulkan 1.3) simplifica o código porque remove o objeto RenderPass, mas por trás das cortinas, ele ainda faz essas operações.
+Em dispositivos Android mais antigos ou de entrada (como o seu Tab A7 Lite), o driver do Vulkan 1.1 para o PowerVR é muito mais testado e otimizado para o fluxo de Render Pass manual. Ao ser explícito com DONT_CARE e LAZILY_ALLOCATED, você garante que a GPU PowerVR use seu modo de "baixo consumo de energia", evitando gargalos de memória que o Dynamic Rendering poderia causar por ser "automático demais".
+Model 10:46
+ThinkingThoughts
+Expand to view model thoughts
+
+chevron_right
+Model 10:50
+ThinkingThoughts
+Expand to view model thoughts
+
+chevron_right
+info
+Google AI models may make mistakes, so double-check outputs.
+Use Arrow Up and Arrow Down to select a turn, Enter to jump to it, and Escape to return to the chat.
+Start typing a prompt
+Response ready.
+Analisando o seu arquivo JSON específico, tenho uma boa notícia: Sim, tudo o que
+sugeri é perfeitamente suportado pelo seu hardware e está dentro dos limites
+dele.
+
+Na verdade, essas técnicas de Render Pass e Framebuffer são o "arroz com feijão"
+do Vulkan 1.0/1.1, e o seu tablet (Samsung SM-T225N) foi projetado exatamente
+para trabalhar assim.
+
+Aqui está a confirmação baseada nos seus dados:
+
+1. Suporte às Extensões Necessárias
+
+Muitas das otimizações que mencionei são Core (nativas do Vulkan 1.1), então nem
+precisam de extensões extras. Mas olhei na sua lista e você tem extensões
+importantes para performance:
+
+  - VK_KHR_maintenance1, 2 e 3: Todas presentes. Elas ajudam no gerenciamento de
+    layouts de imagem e limites de descritores.
+  - VK_KHR_dedicated_allocation: Presente. Isso permite que a GPU PowerVR aloque
+    memória de forma mais eficiente para texturas pesadas.
+  - VK_KHR_get_memory_requirements2: Presente. Essencial para usar as alocações
+    modernas que mencionei.
+
+2. Verificação dos Limites (Limits)
+
+Olhando a seção "limits" do seu arquivo, seu tablet tem números bem sólidos para
+um dispositivo de entrada:
+
+  - maxColorAttachments: 8: Você pode desenhar em até 8 texturas ao mesmo tempo
+    em um único Render Pass (útil para Deferred Rendering).
+  - maxFramebufferWidth/Height: 4096: O seu tablet tem uma tela de cerca
+    de 1340x800. O limite de 4096 é mais que o dobro, então você pode até fazer
+    Super Sampling (renderizar em resolução maior para evitar serrilhados) sem
+    problemas.
+  - maxPerStageDescriptorUniformBuffers: 64: Você pode enviar muitos dados de
+    matrizes e luzes para os shaders de uma só vez.
+  - standardSampleLocations: true: Confirmado. Isso ajuda na precisão de efeitos
+    de anti-aliasing (MSAA) dentro do Render Pass.
+
+3. O "Pulo do Gato" para a sua GPU PowerVR
+
+A sua GPU é uma PowerVR Rogue. O arquivo confirma que ela suporta:
+
+  - subPixelPrecisionBits: 4: Isso garante que as bordas dos triângulos no seu
+    Framebuffer sejam bem definidas.
+  - optimalBufferCopyOffsetAlignment: 4: Isso significa que ela é muito rápida
+    para mover dados, desde que estejam alinhados a 4 bytes.
+
+O que você deve ter cuidado (Limites reais):
+
+Nem tudo é infinito. Notei dois pontos no seu JSON que você deve respeitar para
+não travar o jogo:
+
+1.  maxPushConstantsSize: 128: É um valor baixo (comum em mobiles). Não tente
+    enviar matrizes gigantes via Push Constants. Use Uniform Buffers para dados
+    grandes.
+2.  maxBoundDescriptorSets: 4: Você só pode "pendurar" 4 conjuntos de
+    texturas/buffers por vez. Tente agrupar suas texturas em Texture Atlases ou
+    Arrays para não bater nesse limite.
+3.  timestampComputeAndGraphics: false: O seu hardware não suporta medição de
+    tempo precisa via Vulkan para performance. Você terá que usar ferramentas
+    externas (como o Profiler da Samsung ou da Imagination) para medir os
+    milissegundos do frame.
+
+Conclusão:
+
+Pode seguir com a implementação de Render Passes manuais e Transient Attachments
+(DONT_CARE). O seu dispositivo Android 14 com Vulkan 1.1 está "no ponto" para
+isso. Ele vai rodar essas otimizações muito melhor do que se você tentasse
+forçar um "Dynamic Rendering" (que ele nem tem).
+
+Você está no caminho certo para extrair a performance máxima desse Galaxy Tab A7
+Lite!
+A resposta é SIM, você tem suporte ao Multi-Draw Indirect!
+
+Verificando o seu arquivo JSON na seção de recursos do hardware
+(VkPhysicalDeviceFeatures), encontrei esta linha:
+
+"multiDrawIndirect": true
+
+Isso é excelente para a performance do seu tablet Samsung. Aqui está o que isso
+significa e como você pode tirar proveito:
+
+1. O que é o Multi-Draw Indirect?
+
+Normalmente, para desenhar 100 objetos diferentes, o processador (CPU) precisa
+enviar 100 comandos individuais para a placa de vídeo (GPU). Isso gasta muita
+bateria e processamento da CPU.
+
+Com o Multi-Draw, você coloca as informações de todos esses 100 objetos em um
+único "buffer" (uma lista na memória) e envia um único comando
+(vkCmdDrawIndirect ou vkCmdDrawIndexedIndirect). A GPU lê essa lista e desenha
+tudo sozinha.
+
+2. Você tem um "extra" importante
+
+Além do suporte básico, vi que você também tem a extensão:
+
+"VK_KHR_draw_indirect_count": 1
+
+Isso permite que você nem precise saber quantos objetos vai desenhar antes de
+enviar o comando. A própria GPU pode calcular quantos objetos são visíveis
+(usando Culling) e decidir o número final de desenhos sem perguntar para a CPU.
+
+3. Qual o limite no seu hardware?
+
+Embora o recurso seja suportado, o seu relatório mostra um limite teórico
+imenso:
+
+  - maxDrawIndirectCount: 2147483648 (basicamente o limite de um número inteiro
+    de 32 bits).
+
+Mas atenção: No mundo real, a sua GPU PowerVR Rogue é mobile. Se você tentar
+desenhar milhares de objetos complexos via Multi-Draw de uma vez, o gargalo não
+será o comando em si, mas a memória ou o poder de processamento de triângulos da
+GPU.
+
+Como usar isso para ganhar performance no seu Galaxy Tab A7 Lite:
+
+1.  Agrupe objetos similares: Se você tem muitas árvores, pedras ou inimigos que
+    usam o mesmo Pipeline e a mesma textura (ou um Atlas), use o Multi-Draw para
+    desenhar todos de uma vez.
+2.  Combine com Indirect Buffers: Armazene as posições e dados desses objetos em
+    um buffer na VRAM.
+3.  Redução de Draw Calls: O foco aqui é diminuir o uso da CPU. Como o
+    processador do Tab A7 Lite (Helio P22T) não é muito potente, o Multi-Draw
+    ajuda a manter o jogo fluido (FPS estável) mesmo quando há muitos objetos na
+    tela.
+
+Resumo: Você tem o recurso e ele é um dos melhores aliados para otimizar jogos
+em dispositivos com CPUs mais simples como o seu!
+Com base no arquivo JSON do seu Samsung Galaxy Tab A7 Lite (SM-T225N), aqui está
+a lista completa de todas as extensões e recursos (features) que estão marcados
+como suportados (true).
+
+1. Lista de Todas as Extensões Suportadas (58 no total)
+
+Estas são as bibliotecas de funções que o seu driver Vulkan consegue executar:
+
+1.  VK_KHR_swapchain (v68)
+2.  VK_KHR_sampler_mirror_clamp_to_edge (v3)
+3.  VK_EXT_debug_marker (v4)
+4.  VK_KHR_maintenance1 (v2)
+5.  VK_KHR_shader_draw_parameters (v1)
+6.  VK_IMG_format_pvrtc (v1)
+7.  VK_KHR_descriptor_update_template (v1)
+8.  VK_KHR_push_descriptor (v2)
+9.  VK_GOOGLE_display_timing (v1)
+10. VK_KHR_incremental_present (v2)
+11. VK_EXT_blend_operation_advanced (v2)
+12. VK_KHR_16bit_storage (v1)
+13. VK_KHR_dedicated_allocation (v3)
+14. VK_KHR_get_memory_requirements2 (v1)
+15. VK_KHR_storage_buffer_storage_class (v1)
+16. VK_KHR_external_memory (v1)
+17. VK_KHR_external_semaphore (v1)
+18. VK_KHR_external_fence (v1)
+19. VK_KHR_variable_pointers (v1)
+20. VK_KHR_external_memory_fd (v1)
+21. VK_KHR_external_semaphore_fd (v1)
+22. VK_KHR_external_fence_fd (v1)
+23. VK_KHR_relaxed_block_layout (v1)
+24. VK_KHR_bind_memory2 (v1)
+25. VK_KHR_image_format_list (v1)
+26. VK_KHR_maintenance2 (v1)
+27. VK_KHR_sampler_ycbcr_conversion (v14)
+28. VK_EXT_external_memory_dma_buf (v1)
+29. VK_KHR_multiview (v1)
+30. VK_KHR_maintenance3 (v1)
+31. VK_KHR_device_group (v4)
+32. VK_EXT_vertex_attribute_divisor (v3)
+33. VK_EXT_queue_family_foreign (v1)
+34. VK_KHR_draw_indirect_count (v1)
+35. VK_ANDROID_external_memory_android_hardware_buffer (v3)
+36. VK_KHR_8bit_storage (v1)
+37. VK_KHR_create_renderpass2 (v1)
+38. VK_EXT_conditional_rendering (v2)
+39. VK_KHR_vulkan_memory_model (v3)
+40. VK_KHR_depth_stencil_resolve (v1)
+41. VK_KHR_driver_properties (v1)
+42. VK_KHR_shader_float16_int8 (v1)
+43. VK_KHR_shader_float_controls (v4)
+44. VK_EXT_scalar_block_layout (v1)
+45. VK_EXT_buffer_device_address (v2)
+46. VK_EXT_host_query_reset (v1)
+47. VK_EXT_pipeline_creation_feedback (v1)
+48. VK_EXT_separate_stencil_usage (v1)
+49. VK_EXT_debug_report (v9)
+50. VK_EXT_debug_utils (v1)
+51. VK_EXT_texel_buffer_alignment (v1)
+52. VK_EXT_index_type_uint8 (v1)
+53. VK_EXT_swapchain_maintenance1 (v1)
+
+2. Recursos Suportados (Features)
+
+Estes são os recursos específicos de hardware ativados no seu perfil:
+
+Recursos Principais (VkPhysicalDeviceFeatures)
+
+  - alphaToOne
+  - depthBiasClamp
+  - depthClamp
+  - drawIndirectFirstInstance
+  - fragmentStoresAndAtomics
+  - fullDrawIndexUint32
+  - imageCubeArray
+  - independentBlend
+  - largePoints
+  - logicOp
+  - multiDrawIndirect
+  - occlusionQueryPrecise
+  - robustBufferAccess
+  - sampleRateShading
+  - shaderClipDistance
+  - shaderCullDistance
+  - shaderInt16
+  - shaderInt64
+  - shaderSampledImageArrayDynamicIndexing
+  - shaderStorageBufferArrayDynamicIndexing
+  - shaderStorageImageArrayDynamicIndexing
+  - shaderStorageImageExtendedFormats
+  - shaderStorageImageReadWithoutFormat
+  - shaderUniformBufferArrayDynamicIndexing
+  - textureCompressionASTC_LDR
+  - textureCompressionETC2
+  - vertexPipelineStoresAndAtomics
+  - wideLines
+
+Recursos de Extensões (Ativados)
+
+  - Renderização Condicional: conditionalRendering
+  - Operações Avançadas de Blend: advancedBlendCoherentOperations
+  - Divisor de Atributos de Vértice: vertexAttributeInstanceRateDivisor,
+    vertexAttributeInstanceRateZeroDivisor
+  - Layout de Bloco Escalar: scalarBlockLayout
+  - Endereçamento de Buffer (BDA): bufferDeviceAddress
+  - Reset de Query via Host: hostQueryReset
+  - Índice de Vértice Uint8: indexTypeUint8
+  - Alinhamento de Texel Buffer: texelBufferAlignment
+  - Multiview (VR/Stereo): multiview
+  - Shaders de Precisão Reduzida: shaderFloat16, shaderInt8
+  - Armazenamento de 16-bit: storageBuffer16BitAccess,
+    uniformAndStorageBuffer16BitAccess, storagePushConstant16,
+    storageInputOutput16
+  - Ponteiros Variáveis: variablePointersStorageBuffer, variablePointers
+  - Conversão Ycbcr (Vídeo): samplerYcbcrConversion
+  - Armazenamento de 8-bit: storageBuffer8BitAccess,
+    uniformAndStorageBuffer8BitAccess, storagePushConstant8
+  - Modelo de Memória Vulkan: vulkanMemoryModel, vulkanMemoryModelDeviceScope,
+    vulkanMemoryModelAvailabilityVisibilityChains
+
+Observações Técnicas Importantes:
+
+1.  Versão de Conformidade: O driver segue a conformidade Vulkan 1.1.3.1.
+2.  Subgroup: Suporta operações de subgrupo (Basic, Vote, Arithmetic, Ballot,
+    Shuffle). Isso é excelente para otimizar shaders de computação.
+3.  Memória: O limite máximo de alocação única de memória é de 1 GB
+    (maxMemoryAllocationSize).
+4.  Alinhamento: O alinhamento de offset de buffers é muito baixo (4 bytes para
+    Uniform/Storage), o que facilita a organização de dados na memória.
+

@@ -1,0 +1,91 @@
+Aqui está a análise exata com base nos **Mojang Mappings oficiais** do ficheiro client.txt:
+### 1. Estrutura Oficial do Minecraft Vanilla (AbstractTexture)
+Nas versões modernas do Minecraft (com o novo sistema GPU / Blaze3D da Mojang), a classe AbstractTexture (net.minecraft.client.renderer.texture.AbstractTexture) **já não utiliza o antigo campo inteiro int id do OpenGL**.
+Nos Mojang Mappings oficiais, a classe possui apenas os seguintes campos e métodos de textura nativa da GPU:
+#### **Campos (AbstractTexture)**:
+ * **texture** (com.mojang.blaze3d.textures.GpuTexture) \rightarrow Nome obfuscado no runtime: **a**
+ * **textureView** (com.mojang.blaze3d.textures.GpuTextureView) \rightarrow Nome obfuscado no runtime: **b**
+ * **sampler** (com.mojang.blaze3d.textures.GpuSampler) \rightarrow Nome obfuscado no runtime: **c**
+#### **Métodos (AbstractTexture)**:
+ * **getTexture()** \rightarrow Nome obfuscado: **a()**
+ * **getTextureView()** \rightarrow Nome obfuscado: **b()**
+ * **getSampler()** \rightarrow Nome obfuscado: **c()**
+### 2. Por que o erro de compilação ocorreu (getId() / id inexistente)?
+Como o Minecraft Vanilla mudou para o sistema GpuTexture, o método getId() e o campo id de textura **não existem originalmente** no código Vanilla. O VkGlTexture do VulkanMod é quem faz o mapeamento e emulação dos IDs numéricos para a Vulkan.
+### 3. Como resolver corretamente no VulkanMod
+Para vincular o atlas ASTC ao sistema de texturas do VulkanMod sem depender de campos inexistentes no Vanilla, existem duas abordagens recomendadas:
+#### **Abordagem A: Interface Duck / Accessor do Mixin (Recomendada no VulkanMod)**
+Adicionar uma interface (ex: VkAbstractTexture) injetada via Mixin na classe AbstractTexture para guardar e expor o ID de textura emulado do VulkanMod:
+```java
+// 1. Interface Duck
+public interface VkAbstractTexture {
+    int vulkanmod$getId();
+    void vulkanmod$setId(int id);
+}
+
+// 2. Mixin para injetar no AbstractTexture
+@Mixin(AbstractTexture.class)
+public abstract class AbstractTextureMixin implements VkAbstractTexture {
+    @Unique
+    private int vulkanmod$id = -1;
+
+    @Override
+    public int vulkanmod$getId() {
+        return this.vulkanmod$id;
+    }
+
+    @Override
+    public void vulkanmod$setId(int id) {
+        this.vulkanmod$id = id;
+    }
+}
+
+```
+E no TextureAtlasMixin.java:
+```java
+@Inject(method = "upload", at = @At("HEAD"), cancellable = true)
+private void onUpload(SpriteLoader.Preparations preparations, CallbackInfo ci) {
+    if (this.location != null) {
+        int textureId = ((VkAbstractTexture) (Object) this).vulkanmod$getId();
+        boolean handled = AstcAtlasManager.tryUploadAstcAtlas(this.location, textureId);
+        if (handled) {
+            ci.cancel();
+        }
+    }
+}
+
+```
+#### **Abordagem B: Registar diretamente via GpuTexture ou location**
+Caso o AstcAtlasManager registe a VulkanImage diretamente associada ao Identifier (this.location) do Atlas no gestor de texturas do VulkanMod (VkGlTexture / MTextureManager), não é necessário passar um ID inteiro legado do OpenGL, garantindo compatibilidade total com o pipeline Blaze3D moderno.
+#Para interceptar os arquivos de textura dos atlases (PNG) do Minecraft e convertê-los/substituí-los por compressão de textura **ASTC** em tempo de execução ou no carregamento, você precisa interceptar a pipeline de criação de imagens e upload de texturas no carregamento de recursos.
+Abaixo estão as **classes e métodos essenciais** identificados nos mappings (Mojang mappings) que devem ser interceptados por meio de Mixins ou Hooks:
+### 1. Interceptando a leitura e decodificação do PNG original
+Para impedir que o Minecraft carregue os PNGs padrão da memória/disco ou para ler seus dados brutos antes que virem Bitmaps RGBA descompactados:
+ * **Classe:** com.mojang.blaze3d.platform.NativeImage
+   * **Métodos chave:**
+     * read(...) — Responsável por ler a stream de bytes de um PNG e decodificá-lo via STB Image.
+     * upload(...) — Envia os pixels descompactados para a GPU via chamadas OpenGL/Vulkan/GpuDevice.
+### 2. Interceptando o processo de Montagem/Costura dos Atlases (Stitcher)
+Antes de enviar o Atlas compilado para a GPU, o jogo agrupa vários sprites pequenos num único atlas:
+ * **Classe:** net.minecraft.client.renderer.texture.Stitcher (Obfuscado nos mappings: ilm)
+   * **Classe interna:** Stitcher$Holder / Stitcher$Entry
+ * **Classe:** net.minecraft.client.renderer.texture.SpriteLoader (Obfuscado nos mappings: ilk)
+   * **Método chave:** runStitcher(...) ou load(...) — Onde os sprites individuais de bloco/item são costurados num único mapa/atlas antes de ir para a GPU.
+### 3. Interceptando a criação da Textura do Atlas na GPU
+Quando o Atlas final de blocos, itens ou partículas é gerado e registrado no motor de renderização:
+ * **Classe:** net.minecraft.client.renderer.texture.TextureAtlas (Obfuscado nos mappings: ilo)
+   * **Métodos chave:**
+     * upload(net.minecraft.client.renderer.texture.SpriteLoader$Preparations) — Recebe a preparação do atlas e envia os dados para a GPU.
+     * upload(...) / prepare(...) — É o ponto crítico onde você intercepta os dados de cor do atlas para gerar ou carregar um arquivo .astc equivalente já comprimido.
+### 4. Interceptando a chamada de Upload e Formatos da GPU (Blaze3D / GpuTexture)
+Como o ASTC exige um formato interno de textura comprimida específico (ex: GL_COMPRESSED_RGBA_ASTC_4x4_KHR ou similar via Khronos extension), você precisará garantir que a pipeline GpuTexture aceite dados comprimidos em vez de RGBA8:
+ * **Classe:** com.mojang.blaze3d.textures.GpuTexture
+ * **Classe:** com.mojang.blaze3d.systems.RenderSystem ou com.mojang.blaze3d.platform.GlStateManager
+   * **Funções de Upload Comprimido:** Substituir chamadas de glTexImage2D ou glSubTexImage2D convencionais por glCompressedTexImage2D / glCompressedTexSubImage2D caso a pipeline interna do Blaze3D utilize RGBA direto.
+### Resumo da Estratégia de Interceptação:
+ 1. **Ponto de Hook principal:** Intercepte o método upload da classe net.minecraft.client.renderer.texture.TextureAtlas (ilo).
+ 2. **Compressão/Cache:** No momento do upload, capture os pixels da NativeImage gerada pelo Stitcher (ilm), comprima usando uma biblioteca de ASTC (ou leia um arquivo .astc pré-comprimido do cache em disco) e suba os bytes comprimidos utilizando as chamadas de textura comprimida da GpuDevice/OpenGL.
+💡 **Dica de Engenharia & Performance:**
+ * **Cache em Disco:** A compressão ASTC em tempo de execução via CPU no Android pode ser extremamente lenta durante a tela de carregamento. O ideal é verificar se o arquivo .astc codificado do atlas já existe na pasta de cache. Se existir, pule a leitura do PNG original e envie diretamente a textura comprimida para a GPU.
+ * **Tamanho de Bloco (Block Size):** Certifique-se de alinhar as dimensões do atlas (largura x altura) para múltiplos do tamanho de bloco ASTC escolhido (ex: 4x4, 6x6 ou 8x8) para evitar falhas no alinhamento de memória na GPU Mali/Adreno.
+
